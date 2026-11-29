@@ -197,7 +197,7 @@ object Notifs {
         for (a in d.optJSONArray("acts").list()) {
             val t = nextHabit(a, now) ?: continue
             val code = 1_000_000 + a.optInt("nid")
-            setAlarm(ctx, code, ms(t), fireIntent(ctx, "habit", a.optLong("id")), a.optString("alert") == "rem")
+            setAlarm(ctx, code, ms(t), fireIntent(ctx, "habit", a.optLong("id")), true)
             codes.add(code.toString())
         }
         for (x in d.optJSONArray("todos").list()) {
@@ -206,7 +206,7 @@ object Notifs {
             val t = try { LocalDate.parse(x.optString("date")).atTime(LocalTime.parse(x.optString("time"))) } catch (e: Exception) { continue }
             if (!t.isAfter(LocalDateTime.now())) continue
             val code = 2_000_000 + x.optInt("nid")
-            setAlarm(ctx, code, ms(t), fireIntent(ctx, "todo", x.optLong("id")), x.optString("alert") == "rem")
+            setAlarm(ctx, code, ms(t), fireIntent(ctx, "todo", x.optLong("id")), true)
             codes.add(code.toString())
         }
         for (x in d.optJSONArray("rems").list()) {
@@ -269,16 +269,16 @@ object Notifs {
         when (kind) {
             "focus" -> { show(ctx, FOCUS_CODE, extras.getStringExtra("title") ?: "", extras.getStringExtra("body") ?: "", null, 0L, false); return }
             "habit" -> {
+                try { scheduleAll(ctx, d, leadMs = 30_000) } catch (e: Exception) { }
                 val a = d.optJSONArray("acts").list().find { it.optLong("id") == eid }
                 if (a != null) alert(ctx, a, 1_000_000 + a.optInt("nid"), "habit", eid, a.optString("name"),
                     nlb(l, "lbHabit", notifB(l, a.optString("name"))), a.optString("time"), false)
-                scheduleAll(ctx, d, leadMs = 30_000)
             }
             "todo" -> {
+                try { scheduleAll(ctx, d, "todo", eid) } catch (e: Exception) { }
                 val x = d.optJSONArray("todos").list().find { it.optLong("id") == eid }
                 if (x != null && !x.optBoolean("done")) alert(ctx, x, 2_000_000 + x.optInt("nid"), "todo", eid, x.optString("text"),
                     nlb(l, "lbTodo", todoB(l, x.optString("text"))), x.optString("time"), true)
-                scheduleAll(ctx, d, "todo", eid)
             }
             "todo_snooze" -> {
                 val x = d.optJSONArray("todos").list().find { it.optLong("id") == eid }
@@ -286,9 +286,9 @@ object Notifs {
                     nlb(l, "lbTodo", todoB(l, x.optString("text"))), x.optString("time"), true)
             }
             "rem" -> {
+                try { scheduleAll(ctx, d, leadMs = 30_000) } catch (e: Exception) { }
                 val x = d.optJSONArray("rems").list().find { it.optLong("id") == eid }
                 if (x != null && x.optBoolean("on")) show(ctx, 3_000_000 + x.optInt("nid"), "", nlb(l, "lbRem", remBody(l, x.optString("name"))), "rem", eid, false)
-                scheduleAll(ctx, d, leadMs = 30_000)
             }
         }
     }
