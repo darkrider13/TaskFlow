@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Full-bleed gradient card: fills the whole icon, so no black border. Colours are set for the visible centre (y 72..360). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="432"
+    android:viewportHeight="432">
+    <path android:pathData="M0,0 H432 V432 H0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="216" android:startY="72"
+                android:endX="216" android:endY="360"
+                android:startColor="#FF67B270"
+                android:endColor="#FF4BA0CA" />
+        </aapt:attr>
+    </path>
+</vector>
