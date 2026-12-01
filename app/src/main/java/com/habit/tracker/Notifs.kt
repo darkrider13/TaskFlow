@@ -112,6 +112,11 @@ object Notifs {
     private fun fireIntent(ctx: Context, kind: String, eid: Long): Intent =
         Intent(ctx, AlarmReceiver::class.java).setAction(ACT_FIRE).putExtra("kind", kind).putExtra("eid", eid)
 
+    /** Same idea as the Tracker app: the alarm itself carries the text, so ringing never depends on reading data. */
+    private fun fullIntent(ctx: Context, kind: String, eid: Long, nid: Int, title: String, body: String, time: String, alertType: String, snooze: Boolean): Intent =
+        fireIntent(ctx, kind, eid).putExtra("nid", nid).putExtra("title", title).putExtra("body", body)
+            .putExtra("time", time).putExtra("alertType", alertType).putExtra("snooze", snooze)
+
     /**
      * clock = true: set as a real "alarm clock" alarm (same kind the phone's own Clock app uses).
      * The system treats it as top priority: it rings on time even in sleep/Doze, nothing has to run in the background.
@@ -119,12 +124,6 @@ object Notifs {
     private fun setAlarm(ctx: Context, code: Int, atMs: Long, intent: Intent, clock: Boolean = false) {
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val pi = PendingIntent.getBroadcast(ctx, code, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        if (clock) {
-            val show = openPi(ctx, code)
-            if (show != null) {
-                try { am.setAlarmClock(AlarmManager.AlarmClockInfo(atMs, show), pi); return } catch (e: SecurityException) { }
-            }
-        }
         try {
             if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, pi)
             else am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMs, pi)
@@ -193,12 +192,21 @@ object Notifs {
         val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         for (c in sp.getStringSet(KEY_CODES, emptySet()) ?: emptySet()) c.toIntOrNull()?.let { cancelCode(ctx, it) }
         val codes = HashSet<String>()
+        val lg = lang(d)
         val now = LocalDateTime.now().plusNanos(leadMs * 1_000_000)
         for (a in d.optJSONArray("acts").list()) {
-            val t = nextHabit(a, now) ?: continue
-            val code = 1_000_000 + a.optInt("nid")
-            setAlarm(ctx, code, ms(t), fireIntent(ctx, "habit", a.optLong("id")), true)
-            codes.add(code.toString())
+            // the next 7 rings are all booked now, so one missed step can never stop the habit reminders
+            val base = 10_000_000 + a.optInt("nid") * 10
+            var from = now
+            for (k in 0 until 7) {
+                val t = nextHabit(a, from) ?: break
+                val code = base + k
+                val nm = a.optString("name")
+                setAlarm(ctx, code, ms(t), fullIntent(ctx, "habit", a.optLong("id"), 1_000_000 + a.optInt("nid"), nm,
+                    nlb(lg, "lbHabit", notifB(lg, nm)), a.optString("time"), a.optString("alert"), false), true)
+                codes.add(code.toString())
+                from = t
+            }
         }
         for (x in d.optJSONArray("todos").list()) {
             if (x.optBoolean("done") || x.optString("time").isEmpty()) continue
@@ -206,15 +214,23 @@ object Notifs {
             val t = try { LocalDate.parse(x.optString("date")).atTime(LocalTime.parse(x.optString("time"))) } catch (e: Exception) { continue }
             if (!t.isAfter(LocalDateTime.now())) continue
             val code = 2_000_000 + x.optInt("nid")
-            setAlarm(ctx, code, ms(t), fireIntent(ctx, "todo", x.optLong("id")), true)
+            val tx = x.optString("text")
+            setAlarm(ctx, code, ms(t), fullIntent(ctx, "todo", x.optLong("id"), 2_000_000 + x.optInt("nid"), tx,
+                nlb(lg, "lbTodo", todoB(lg, tx)), x.optString("time"), x.optString("alert"), true), true)
             codes.add(code.toString())
         }
         for (x in d.optJSONArray("rems").list()) {
             if (!x.optBoolean("on")) continue
-            val t = nextRem(x, now) ?: continue
-            val code = 3_000_000 + x.optInt("nid")
-            setAlarm(ctx, code, ms(t), fireIntent(ctx, "rem", x.optLong("id")))
-            codes.add(code.toString())
+            val base = 20_000_000 + x.optInt("nid") * 10
+            var from = now
+            for (k in 0 until 3) {
+                val t = nextRem(x, from) ?: break
+                val code = base + k
+                setAlarm(ctx, code, ms(t), fullIntent(ctx, "rem", x.optLong("id"), 3_000_000 + x.optInt("nid"), "",
+                    nlb(lg, "lbRem", remBody(lg, x.optString("name"))), "", "notif", false))
+                codes.add(code.toString())
+                from = t
+            }
         }
         sp.edit().putStringSet(KEY_CODES, codes).apply()
     }
@@ -264,6 +280,21 @@ object Notifs {
 
     /** An alarm rang. */
     fun onFire(ctx: Context, kind: String, eid: Long, extras: Intent) {
+        val ready = extras.getStringExtra("body")
+        if (ready != null && kind != "focus") {
+            // 1) show first, exactly from what the alarm carries
+            val nid = extras.getIntExtra("nid", 0)
+            val snooze = extras.getBooleanExtra("snooze", false)
+            if (kind != "rem" && extras.getStringExtra("alertType") == "rem")
+                showReminder(ctx, nid, kind, eid, extras.getStringExtra("title") ?: "", ready, extras.getStringExtra("time") ?: "", snooze)
+            else show(ctx, nid, if (kind == "rem") "" else "", ready, kind, eid, snooze)
+            // 2) then book the next alarms again (the 7 / 3 already booked ones keep working even if this fails)
+            try {
+                val d0 = Store.readFile(ctx)
+                if (kind == "todo") scheduleAll(ctx, d0, "todo", eid) else scheduleAll(ctx, d0, leadMs = 30_000)
+            } catch (e: Throwable) { }
+            return
+        }
         val d = Store.readFile(ctx)
         val l = lang(d)
         when (kind) {
@@ -346,7 +377,16 @@ object Notifs {
 
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        try { Notifs.onFire(c, i.getStringExtra("kind") ?: return, i.getLongExtra("eid", 0L), i) } catch (e: Exception) { }
+        val kind = i.getStringExtra("kind") ?: return
+        val pr = goAsync()
+        try {
+            Notifs.onFire(c.applicationContext, kind, i.getLongExtra("eid", 0L), i)
+        } catch (e: Throwable) {
+            // whatever went wrong, book the next alarms again so the chain never breaks
+            try { Notifs.scheduleAll(c.applicationContext, Store.readFile(c.applicationContext), leadMs = 30_000) } catch (e2: Throwable) { }
+        } finally {
+            pr.finish()
+        }
     }
 }
 
@@ -358,6 +398,7 @@ class ActionReceiver : BroadcastReceiver() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        try { Notifs.scheduleAll(c, Store.readFile(c)) } catch (e: Exception) { }
+        val pr = goAsync()
+        try { Notifs.scheduleAll(c.applicationContext, Store.readFile(c.applicationContext)) } catch (e: Throwable) { } finally { pr.finish() }
     }
 }
